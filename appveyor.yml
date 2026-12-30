@@ -1,0 +1,9 @@
+image: Visual Studio 2022
+
+build_script:
+  - ps: |
+      msbuild .\NoFocusLoss.sln /t:Rebuild /m:1 /verbosity:minimal /p:Configuration=Release "/p:Platform=Any CPU"
+
+artifacts:
+  - path: NoFocusLossGUI\bin\Release
+    name: NoFocusLoss-2.0-Windows-Release
