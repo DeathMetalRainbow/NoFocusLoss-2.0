@@ -1,9 +1,10 @@
-﻿<Window x:Class="NoFocusLossGUI.MainWindow"
+<Window x:Class="NoFocusLossGUI.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="NoFocusLoss" Height="760" Width="1180"
         MinHeight="680" MinWidth="960"
         WindowStartupLocation="CenterScreen"
+        Icon="pack://application:,,,/Resources/app.ico"
         Background="#0B1020"
         Loaded="Window_Loaded"
         Closing="Window_Closing"
@@ -132,6 +133,13 @@
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="10,9" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="#23446D" />
+                    <Setter Property="Foreground" Value="White" />
+                    <Setter Property="BorderBrush" Value="Transparent" />
+                </Trigger>
+            </Style.Triggers>
         </Style>
         <Style TargetType="DataGridRow">
             <Setter Property="MinHeight" Value="42" />
@@ -254,10 +262,18 @@
                 <Border Grid.Row="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrushSoft}" BorderThickness="1" CornerRadius="10" ClipToBounds="True">
                     <DataGrid x:Name="ProcessesGrid" ItemsSource="{Binding ProcessRows}" SelectionChanged="ProcessesGrid_SelectionChanged" AlternationCount="2" IsReadOnly="True">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Application" Binding="{Binding DisplayName}" Width="2.2*" />
-                            <DataGridTextColumn Header="Executable" Binding="{Binding FileName}" Width="1.3*" />
-                            <DataGridTextColumn Header="Architecture" Binding="{Binding Architecture}" Width="0.8*" />
-                            <DataGridTemplateColumn Header="Status" Width="1*">
+                            <DataGridTemplateColumn Header="Application" SortMemberPath="DisplayName" Width="2.6*">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Image Source="{Binding AppIcon}" Width="20" Height="20" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Executable" Binding="{Binding FileName}" Width="1.5*" />
+                            <DataGridTemplateColumn Header="Status" Width="1.1*">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

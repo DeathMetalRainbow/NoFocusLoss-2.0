@@ -1,4 +1,4 @@
-﻿using Microsoft.Win32;
+using Microsoft.Win32;
 using SharpestInjector;
 using System;
 using System.Collections.Generic;
@@ -11,6 +11,9 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Xml.Serialization;
 
@@ -134,12 +137,21 @@ namespace NoFocusLossGUI
                 return;
 
             _trayIcon = new System.Windows.Forms.NotifyIcon();
-            string iconPath = Path.Combine(_baseDirectory, "Resources", "app.ico");
             try
             {
-                _trayIcon.Icon = File.Exists(iconPath)
-                    ? new System.Drawing.Icon(iconPath)
-                    : System.Drawing.SystemIcons.Application;
+                var resourceInfo = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Resources/app.ico"));
+                if (resourceInfo != null)
+                {
+                    using (Stream iconStream = resourceInfo.Stream)
+                    {
+                        _trayIcon.Icon = new System.Drawing.Icon(iconStream);
+                    }
+                }
+                else
+                {
+                    _trayIcon.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Process.GetCurrentProcess().MainModule.FileName)
+                        ?? System.Drawing.SystemIcons.Application;
+                }
             }
             catch
             {
@@ -272,6 +284,7 @@ namespace NoFocusLossGUI
         private List<ProcessRow> ScanVisibleProcesses()
         {
             var rows = new List<ProcessRow>();
+            var iconCache = new Dictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
             int ownProcessId = Process.GetCurrentProcess().Id;
 
             foreach (Process process in Process.GetProcesses())
@@ -307,6 +320,14 @@ namespace NoFocusLossGUI
                             || String.Equals(moduleName, "NoFocusLoss64.dll", StringComparison.OrdinalIgnoreCase);
                     });
 
+                    ImageSource appIcon;
+                    string iconKey = executablePath ?? String.Empty;
+                    if (!iconCache.TryGetValue(iconKey, out appIcon))
+                    {
+                        appIcon = ExtractProcessIcon(executablePath);
+                        iconCache[iconKey] = appIcon;
+                    }
+
                     rows.Add(new ProcessRow
                     {
                         ProcessId = process.Id,
@@ -314,6 +335,7 @@ namespace NoFocusLossGUI
                         ExecutablePath = executablePath ?? String.Empty,
                         FileName = fileName,
                         WindowTitle = info.WindowTitle ?? String.Empty,
+                        AppIcon = appIcon,
                         Is64Bit = info.Is64Bit,
                         IsInjected = injected,
                         NativeInfo = info
@@ -330,6 +352,49 @@ namespace NoFocusLossGUI
             }
 
             return rows.OrderBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        private static ImageSource ExtractProcessIcon(string executablePath)
+        {
+            try
+            {
+                if (!String.IsNullOrWhiteSpace(executablePath) && File.Exists(executablePath))
+                {
+                    using (System.Drawing.Icon icon = System.Drawing.Icon.ExtractAssociatedIcon(executablePath))
+                    {
+                        if (icon != null)
+                        {
+                            BitmapSource source = Imaging.CreateBitmapSourceFromHIcon(
+                                icon.Handle,
+                                Int32Rect.Empty,
+                                BitmapSizeOptions.FromEmptyOptions());
+                            source.Freeze();
+                            return source;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore access errors and fall back to default system icon.
+            }
+
+            try
+            {
+                using (System.Drawing.Icon fallback = (System.Drawing.Icon)System.Drawing.SystemIcons.Application.Clone())
+                {
+                    BitmapSource source = Imaging.CreateBitmapSourceFromHIcon(
+                        fallback.Handle,
+                        Int32Rect.Empty,
+                        BitmapSizeOptions.FromEmptyOptions());
+                    source.Freeze();
+                    return source;
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private async Task ApplyAutomaticProfilesAsync()
@@ -778,6 +843,7 @@ namespace NoFocusLossGUI
         public string FileName { get; set; }
         public string ExecutablePath { get; set; }
         public string WindowTitle { get; set; }
+        public ImageSource AppIcon { get; set; }
         public bool Is64Bit { get; set; }
         public ProcessInfo NativeInfo { get; set; }
 
