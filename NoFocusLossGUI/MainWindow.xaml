@@ -8,7 +8,8 @@
         Background="#0B1020"
         Loaded="Window_Loaded"
         Closing="Window_Closing"
-        StateChanged="Window_StateChanged">
+        StateChanged="Window_StateChanged"
+        PreviewKeyDown="Window_PreviewKeyDown">
     <Window.Resources>
         <SolidColorBrush x:Key="WindowBrush" Color="#0B1020" />
         <SolidColorBrush x:Key="PanelBrush" Color="#121A2B" />
@@ -399,6 +400,30 @@
                 <TextBlock x:Name="FooterStatus" Text="Ready" Foreground="{StaticResource MutedBrush}" FontSize="10" VerticalAlignment="Bottom" />
                 <TextBlock Text="Local operation · No account or telemetry" Foreground="#64758D" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Bottom" />
             </Grid>
+        </Grid>
+
+        <!-- Dark Mode Modal Overlay -->
+        <Grid x:Name="ModalOverlay" Grid.ColumnSpan="2" Background="#B8050912" Visibility="Collapsed" Panel.ZIndex="100">
+            <Border Background="#131C2E" BorderBrush="#2D405C" BorderThickness="1" CornerRadius="12"
+                    MaxWidth="460" MinWidth="380" Padding="24"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Border.Effect>
+                    <DropShadowEffect Color="Black" BlurRadius="28" ShadowDepth="6" Opacity="0.65" />
+                </Border.Effect>
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                        <Border x:Name="ModalIconBadge" Width="36" Height="36" CornerRadius="10" Background="#3B2E17" Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="ModalIconText" Text="⚠" Foreground="#F7C85C" FontSize="19" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock x:Name="ModalTitleText" Text="Confirm action" Foreground="White" FontSize="16" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="360" />
+                    </StackPanel>
+                    <TextBlock x:Name="ModalMessageText" Text="" Foreground="#C8D5E8" FontSize="13" LineHeight="20" TextWrapping="Wrap" Margin="0,0,0,22" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="ModalSecondaryButton" Content="Cancel" Style="{StaticResource SecondaryButton}" MinWidth="96" Margin="0,0,10,0" Click="ModalSecondaryButton_Click" />
+                        <Button x:Name="ModalPrimaryButton" Content="Confirm" Style="{StaticResource PrimaryButton}" MinWidth="112" Click="ModalPrimaryButton_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
         </Grid>
     </Grid>
 </Window>

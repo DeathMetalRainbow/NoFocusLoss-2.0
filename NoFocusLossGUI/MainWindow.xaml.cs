@@ -11,6 +11,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -38,6 +39,7 @@ namespace NoFocusLossGUI
         private readonly Dictionary<int, DateTime> _autoInjectAttempts = new Dictionary<int, DateTime>();
         private PeFile _dll32;
         private PeFile _dll64;
+        private TaskCompletionSource<bool> _modalTcs;
 
         public ObservableCollection<ProcessRow> ProcessRows { get; private set; }
         public ObservableCollection<ApplicationProfile> Profiles { get; private set; }
@@ -198,6 +200,8 @@ namespace NoFocusLossGUI
         private void Window_Closing(object sender, CancelEventArgs e)
         {
             _closing = true;
+            if (_modalTcs != null)
+                _modalTcs.TrySetResult(false);
             SaveSettings();
             if (_refreshTimer != null)
                 _refreshTimer.Stop();
@@ -456,7 +460,7 @@ namespace NoFocusLossGUI
                 string message = "Inject NoFocusLoss into " + row.DisplayName + "?\n\n"
                     + "Process: " + row.FileName + " (PID " + row.ProcessId + ")\n\n"
                     + "DLL injection can crash or hang the target application. Do not use with multiplayer or anti-cheat protected games.";
-                if (MessageBox.Show(message, "Confirm DLL injection", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                if (!await ShowConfirmDialogAsync("Confirm DLL injection", message, "Inject DLL", "Cancel", DialogTone.Warning))
                 {
                     AddActivity(row.DisplayName, row.ProcessId, "Injection", "Cancelled", "User cancelled the operation.");
                     return;
@@ -491,7 +495,7 @@ namespace NoFocusLossGUI
                 HeaderStatus.Text = "Injection error";
                 FooterStatus.Text = ex.Message;
                 if (!automatic)
-                    MessageBox.Show("The DLL could not be injected.\n\n" + ex.Message, "NoFocusLoss", MessageBoxButton.OK, MessageBoxImage.Error);
+                    await ShowInfoDialogAsync("Injection failed", "The DLL could not be injected.\n\n" + ex.Message, DialogTone.Error);
             }
             finally
             {
@@ -506,7 +510,7 @@ namespace NoFocusLossGUI
             if (row == null || row.NativeInfo == null)
                 return;
 
-            if (MessageBox.Show("Unload NoFocusLoss from " + row.DisplayName + "?", "Confirm unload", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (!await ShowConfirmDialogAsync("Confirm unload", "Unload NoFocusLoss from " + row.DisplayName + "?", "Unload DLL", "Cancel", DialogTone.Danger))
                 return;
 
             ActionButton.IsEnabled = false;
@@ -536,7 +540,7 @@ namespace NoFocusLossGUI
                 AddActivity(row.DisplayName, row.ProcessId, "Unload", "Error", ex.Message);
                 HeaderStatus.Text = "Unload error";
                 FooterStatus.Text = ex.Message;
-                MessageBox.Show("The DLL could not be unloaded.\n\n" + ex.Message, "NoFocusLoss", MessageBoxButton.OK, MessageBoxImage.Error);
+                await ShowInfoDialogAsync("Unload failed", "The DLL could not be unloaded.\n\n" + ex.Message, DialogTone.Error);
             }
             finally
             {
@@ -611,7 +615,7 @@ namespace NoFocusLossGUI
             SaveSettings();
         }
 
-        private void AddProfileButton_Click(object sender, RoutedEventArgs e)
+        private async void AddProfileButton_Click(object sender, RoutedEventArgs e)
         {
             var dialog = new Microsoft.Win32.OpenFileDialog
             {
@@ -627,7 +631,7 @@ namespace NoFocusLossGUI
             string path = Path.GetFullPath(dialog.FileName);
             if (Profiles.Any(x => String.Equals(x.ExecutablePath, path, StringComparison.OrdinalIgnoreCase)))
             {
-                MessageBox.Show("This application is already in your profiles.", "NoFocusLoss", MessageBoxButton.OK, MessageBoxImage.Information);
+                await ShowInfoDialogAsync("Profile already exists", "This application is already in your profiles.", DialogTone.Info);
                 return;
             }
 
@@ -654,7 +658,7 @@ namespace NoFocusLossGUI
             FooterStatus.Text = "Application profile removed.";
         }
 
-        private void ProfileAutoInject_Click(object sender, RoutedEventArgs e)
+        private async void ProfileAutoInject_Click(object sender, RoutedEventArgs e)
         {
             CheckBox checkBox = sender as CheckBox;
             ApplicationProfile profile = checkBox == null ? null : checkBox.DataContext as ApplicationProfile;
@@ -663,13 +667,14 @@ namespace NoFocusLossGUI
 
             if (checkBox.IsChecked == true)
             {
-                MessageBoxResult choice = MessageBox.Show(
+                bool confirmed = await ShowConfirmDialogAsync(
+                    "Enable automatic injection",
                     "Automatically inject NoFocusLoss whenever this executable is detected?\n\n"
                     + "This skips the normal per-injection confirmation. Use this only for a game you have already tested and trust.",
-                    "Enable automatic injection",
-                    MessageBoxButton.YesNo,
-                    MessageBoxImage.Warning);
-                if (choice != MessageBoxResult.Yes)
+                    "Enable",
+                    "Cancel",
+                    DialogTone.Warning);
+                if (!confirmed)
                 {
                     profile.AutoInject = false;
                     checkBox.IsChecked = false;
@@ -688,7 +693,7 @@ namespace NoFocusLossGUI
             ConfigureRefreshTimer();
         }
 
-        private void ExportActivityButton_Click(object sender, RoutedEventArgs e)
+        private async void ExportActivityButton_Click(object sender, RoutedEventArgs e)
         {
             var dialog = new Microsoft.Win32.SaveFileDialog
             {
@@ -719,7 +724,7 @@ namespace NoFocusLossGUI
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Could not export the activity history.\n\n" + ex.Message, "NoFocusLoss", MessageBoxButton.OK, MessageBoxImage.Error);
+                await ShowInfoDialogAsync("Export failed", "Could not export the activity history.\n\n" + ex.Message, DialogTone.Error);
             }
         }
 
@@ -729,11 +734,11 @@ namespace NoFocusLossGUI
             return "\"" + safe.Replace("\"", "\"\"") + "\"";
         }
 
-        private void ClearActivityButton_Click(object sender, RoutedEventArgs e)
+        private async void ClearActivityButton_Click(object sender, RoutedEventArgs e)
         {
             if (ActivityEntries.Count == 0)
                 return;
-            if (MessageBox.Show("Clear all locally stored activity entries?", "Clear history", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (!await ShowConfirmDialogAsync("Clear activity history", "Clear all locally stored activity entries?", "Clear history", "Cancel", DialogTone.Danger))
                 return;
 
             ActivityEntries.Clear();
@@ -785,6 +790,108 @@ namespace NoFocusLossGUI
                 {
                     key.DeleteValue(StartupRegistryValue, false);
                 }
+            }
+        }
+
+        private enum DialogTone
+        {
+            Info,
+            Warning,
+            Danger,
+            Error
+        }
+
+        private Task<bool> ShowConfirmDialogAsync(string title, string message, string primaryText, string secondaryText, DialogTone tone)
+        {
+            return ShowModalInternalAsync(title, message, primaryText, secondaryText, tone);
+        }
+
+        private Task<bool> ShowInfoDialogAsync(string title, string message, DialogTone tone)
+        {
+            return ShowModalInternalAsync(title, message, "OK", null, tone);
+        }
+
+        private Task<bool> ShowModalInternalAsync(string title, string message, string primaryText, string secondaryText, DialogTone tone)
+        {
+            if (_modalTcs != null)
+                _modalTcs.TrySetResult(false);
+
+            ModalTitleText.Text = title;
+            ModalMessageText.Text = message;
+            ModalPrimaryButton.Content = primaryText;
+
+            if (String.IsNullOrEmpty(secondaryText))
+            {
+                ModalSecondaryButton.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                ModalSecondaryButton.Content = secondaryText;
+                ModalSecondaryButton.Visibility = Visibility.Visible;
+            }
+
+            switch (tone)
+            {
+                case DialogTone.Warning:
+                    ModalIconBadge.Background = new SolidColorBrush(Color.FromRgb(0x3B, 0x2E, 0x17));
+                    ModalIconText.Foreground = new SolidColorBrush(Color.FromRgb(0xF7, 0xC8, 0x5C));
+                    ModalIconText.Text = "⚠";
+                    ModalPrimaryButton.Style = (Style)FindResource("PrimaryButton");
+                    break;
+                case DialogTone.Danger:
+                case DialogTone.Error:
+                    ModalIconBadge.Background = new SolidColorBrush(Color.FromRgb(0x3F, 0x1D, 0x24));
+                    ModalIconText.Foreground = new SolidColorBrush(Color.FromRgb(0xF2, 0x74, 0x80));
+                    ModalIconText.Text = tone == DialogTone.Error ? "✕" : "⚠";
+                    ModalPrimaryButton.Style = (Style)FindResource("DangerButton");
+                    break;
+                default:
+                    ModalIconBadge.Background = new SolidColorBrush(Color.FromRgb(0x18, 0x33, 0x52));
+                    ModalIconText.Foreground = new SolidColorBrush(Color.FromRgb(0x6C, 0xB4, 0xFF));
+                    ModalIconText.Text = "ⓘ";
+                    ModalPrimaryButton.Style = (Style)FindResource("PrimaryButton");
+                    break;
+            }
+
+            _modalTcs = new TaskCompletionSource<bool>();
+            ModalOverlay.Visibility = Visibility.Visible;
+            ModalPrimaryButton.Focus();
+            return _modalTcs.Task;
+        }
+
+        private void CompleteModal(bool result)
+        {
+            ModalOverlay.Visibility = Visibility.Collapsed;
+            TaskCompletionSource<bool> tcs = _modalTcs;
+            _modalTcs = null;
+            if (tcs != null)
+                tcs.TrySetResult(result);
+        }
+
+        private void ModalPrimaryButton_Click(object sender, RoutedEventArgs e)
+        {
+            CompleteModal(true);
+        }
+
+        private void ModalSecondaryButton_Click(object sender, RoutedEventArgs e)
+        {
+            CompleteModal(false);
+        }
+
+        private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (ModalOverlay.Visibility != Visibility.Visible)
+                return;
+
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                CompleteModal(false);
+            }
+            else if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                CompleteModal(true);
             }
         }
 
