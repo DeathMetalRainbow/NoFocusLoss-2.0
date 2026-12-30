@@ -7,6 +7,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
@@ -25,6 +26,12 @@ namespace NoFocusLossGUI
         private const string StartupRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string StartupRegistryValue = "NoFocusLoss";
         private const int MaximumActivityEntries = 500;
+        private const double MinZoom = 0.80;
+        private const double MaxZoom = 1.50;
+        private const double ZoomStep = 0.05;
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         private readonly string _baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
         private readonly string _settingsDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NoFocusLoss");
@@ -34,9 +41,13 @@ namespace NoFocusLossGUI
         private DispatcherTimer _refreshTimer;
         private System.Windows.Forms.NotifyIcon _trayIcon;
         private bool _loadingSettings;
+        private bool _updatingDetailToggle;
         private bool _refreshInProgress;
         private bool _closing;
+        private double _uiZoom = 1.0;
+        private string _lastStatusMessage = "Ready";
         private readonly Dictionary<int, DateTime> _autoInjectAttempts = new Dictionary<int, DateTime>();
+        private List<ProcessRow> _allProcesses = new List<ProcessRow>();
         private PeFile _dll32;
         private PeFile _dll64;
         private TaskCompletionSource<bool> _modalTcs;
@@ -59,12 +70,37 @@ namespace NoFocusLossGUI
             _refreshTimer.Tick += RefreshTimer_Tick;
         }
 
+        private void Window_SourceInitialized(object sender, EventArgs e)
+        {
+            EnableDarkTitleBar();
+        }
+
+        private void EnableDarkTitleBar()
+        {
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd == IntPtr.Zero)
+                    return;
+
+                int useDarkMode = 1;
+                // DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win10 20H1+ / Win11, 19 on older Win10)
+                if (DwmSetWindowAttribute(hwnd, 20, ref useDarkMode, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(hwnd, 19, ref useDarkMode, sizeof(int));
+            }
+            catch
+            {
+                // Non-fatal on older Windows builds.
+            }
+        }
+
         private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
             LoadSettings();
             ApplySettingsToControls();
             LoadCollectionsFromSettings();
-            SettingsPathText.Text = "Settings and local history: " + _settingsDirectory;
+            ApplyUiZoom(_settings.UiZoom, false);
+            SettingsPathText.Text = "Settings & history folder: " + _settingsDirectory;
             CreateTrayIcon();
             ConfigureRefreshTimer();
             await RefreshProcessesAsync(true);
@@ -79,7 +115,7 @@ namespace NoFocusLossGUI
             catch (Exception ex)
             {
                 _settings = new UserSettings();
-                FooterStatus.Text = "Could not load settings: " + ex.Message;
+                SetFooterStatus("Could not load settings: " + ex.Message);
             }
         }
 
@@ -119,6 +155,7 @@ namespace NoFocusLossGUI
             _settings.MinimizeToTray = MinimizeToTrayCheckBox.IsChecked == true;
             _settings.StartWithWindows = StartWithWindowsCheckBox.IsChecked == true;
             _settings.AutoRefresh = AutoRefreshCheckBox.IsChecked == true;
+            _settings.UiZoom = _uiZoom;
             _settings.Activity = _settings.KeepActivityHistory
                 ? ActivityEntries.Take(MaximumActivityEntries).ToList()
                 : new List<ActivityLogEntry>();
@@ -129,8 +166,51 @@ namespace NoFocusLossGUI
             }
             catch (Exception ex)
             {
-                FooterStatus.Text = "Could not save settings: " + ex.Message;
+                SetFooterStatus("Could not save settings: " + ex.Message);
             }
+        }
+
+        private void SetFooterStatus(string statusMessage)
+        {
+            if (!String.IsNullOrWhiteSpace(statusMessage))
+                _lastStatusMessage = statusMessage;
+
+            int activeCount = _allProcesses.Count(x => x.IsInjected);
+            FooterStatus.Text = activeCount + " active · " + _lastStatusMessage;
+        }
+
+        private void ApplyUiZoom(double targetZoom, bool persist)
+        {
+            double clamped = Math.Round(Math.Max(MinZoom, Math.Min(MaxZoom, targetZoom)), 2);
+            if (clamped <= 0)
+                clamped = 1.0;
+
+            _uiZoom = clamped;
+            if (UiZoomTransform != null)
+            {
+                UiZoomTransform.ScaleX = _uiZoom;
+                UiZoomTransform.ScaleY = _uiZoom;
+            }
+            if (ZoomStatusText != null)
+                ZoomStatusText.Text = Math.Round(_uiZoom * 100).ToString("0") + "%";
+
+            if (persist)
+                SaveSettings();
+        }
+
+        private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) != ModifierKeys.Control)
+                return;
+
+            e.Handled = true;
+            double delta = e.Delta > 0 ? ZoomStep : -ZoomStep;
+            ApplyUiZoom(_uiZoom + delta, true);
+        }
+
+        private void ZoomStatusText_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            ApplyUiZoom(1.0, true);
         }
 
         private void CreateTrayIcon()
@@ -160,7 +240,7 @@ namespace NoFocusLossGUI
                 _trayIcon.Icon = System.Drawing.SystemIcons.Application;
             }
 
-            _trayIcon.Text = "NoFocusLoss 2.0";
+            _trayIcon.Text = "NoFocusLoss";
             _trayIcon.Visible = false;
             _trayIcon.DoubleClick += delegate { RestoreFromTray(); };
 
@@ -193,7 +273,7 @@ namespace NoFocusLossGUI
             {
                 Hide();
                 _trayIcon.Visible = true;
-                _trayIcon.ShowBalloonTip(1200, "NoFocusLoss", "The utility is still running in the system tray.", System.Windows.Forms.ToolTipIcon.Info);
+                _trayIcon.ShowBalloonTip(1200, "NoFocusLoss", "Running in the system tray.", System.Windows.Forms.ToolTipIcon.Info);
             }
         }
 
@@ -237,6 +317,40 @@ namespace NoFocusLossGUI
             await RefreshProcessesAsync(true);
         }
 
+        private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            SearchPlaceholder.Visibility = String.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            ApplyProcessFilter((ProcessesList.SelectedItem as ProcessRow)?.ProcessId);
+        }
+
+        private void ApplyProcessFilter(int? preferredSelectedId)
+        {
+            string query = (SearchBox.Text ?? String.Empty).Trim();
+            IEnumerable<ProcessRow> filtered = _allProcesses;
+            if (!String.IsNullOrEmpty(query))
+            {
+                filtered = _allProcesses.Where(x =>
+                    (x.DisplayName != null && x.DisplayName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (x.FileName != null && x.FileName.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0));
+            }
+
+            ProcessRows.Clear();
+            foreach (ProcessRow row in filtered)
+                ProcessRows.Add(row);
+
+            if (preferredSelectedId.HasValue)
+            {
+                ProcessRow match = ProcessRows.FirstOrDefault(x => x.ProcessId == preferredSelectedId.Value);
+                if (match != null)
+                    ProcessesList.SelectedItem = match;
+            }
+
+            if (ProcessesList.SelectedItem == null && ProcessRows.Count > 0)
+                ProcessesList.SelectedIndex = 0;
+
+            UpdateSelectedProcessPanel();
+        }
+
         private async Task RefreshProcessesAsync(bool allowAutoInjection)
         {
             if (_refreshInProgress || _closing)
@@ -244,39 +358,25 @@ namespace NoFocusLossGUI
 
             _refreshInProgress = true;
             RefreshButton.IsEnabled = false;
-            HeaderStatus.Text = "Scanning…";
-            FooterStatus.Text = "Scanning visible processes…";
+            SetFooterStatus("Scanning processes...");
 
-            int? previouslySelectedId = (ProcessesGrid.SelectedItem as ProcessRow)?.ProcessId;
+            int? previouslySelectedId = (ProcessesList.SelectedItem as ProcessRow)?.ProcessId;
 
             try
             {
-                List<ProcessRow> found = await Task.Run(() => ScanVisibleProcesses());
-                ProcessRows.Clear();
-                foreach (ProcessRow row in found)
-                    ProcessRows.Add(row);
-
-                ProcessCountText.Text = ProcessRows.Count + (ProcessRows.Count == 1 ? " visible process" : " visible processes");
-                SessionCount.Text = ProcessRows.Count(x => x.IsInjected) + (ProcessRows.Count(x => x.IsInjected) == 1 ? " session" : " sessions");
-
-                if (previouslySelectedId.HasValue)
-                    ProcessesGrid.SelectedItem = ProcessRows.FirstOrDefault(x => x.ProcessId == previouslySelectedId.Value);
-
-                UpdateSelectedProcessPanel();
-                HeaderStatus.Text = "Ready";
-                FooterStatus.Text = "Process list updated at " + DateTime.Now.ToString("HH:mm:ss");
+                _allProcesses = await Task.Run(() => ScanVisibleProcesses());
+                ApplyProcessFilter(previouslySelectedId);
+                SetFooterStatus("Ready");
 
                 if (allowAutoInjection)
                 {
                     await ApplyAutomaticProfilesAsync();
-                    int activeSessions = ProcessRows.Count(x => x.IsInjected);
-                    SessionCount.Text = activeSessions + (activeSessions == 1 ? " session" : " sessions");
+                    SetFooterStatus("Ready");
                 }
             }
             catch (Exception ex)
             {
-                HeaderStatus.Text = "Scan error";
-                FooterStatus.Text = "Process scan failed: " + ex.Message;
+                SetFooterStatus("Scan failed: " + ex.Message);
             }
             finally
             {
@@ -355,7 +455,10 @@ namespace NoFocusLossGUI
                 }
             }
 
-            return rows.OrderBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+            return rows
+                .OrderByDescending(x => x.IsInjected)
+                .ThenBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         private static ImageSource ExtractProcessIcon(string executablePath)
@@ -403,7 +506,7 @@ namespace NoFocusLossGUI
 
         private async Task ApplyAutomaticProfilesAsync()
         {
-            List<ProcessRow> candidates = ProcessRows.Where(x => !x.IsInjected && HasAutomaticProfile(x)).ToList();
+            List<ProcessRow> candidates = _allProcesses.Where(x => !x.IsInjected && HasAutomaticProfile(x)).ToList();
             foreach (ProcessRow row in candidates)
             {
                 DateTime lastAttempt;
@@ -416,31 +519,41 @@ namespace NoFocusLossGUI
             }
         }
 
-        private bool HasAutomaticProfile(ProcessRow row)
+        private ApplicationProfile FindProfileForProcess(ProcessRow row)
         {
-            if (String.IsNullOrWhiteSpace(row.ExecutablePath))
-                return false;
+            if (row == null || String.IsNullOrWhiteSpace(row.ExecutablePath))
+                return null;
+
+            string rowFullPath;
+            try { rowFullPath = Path.GetFullPath(row.ExecutablePath); }
+            catch { return null; }
 
             foreach (ApplicationProfile profile in Profiles)
             {
-                if (!profile.AutoInject || String.IsNullOrWhiteSpace(profile.ExecutablePath))
+                if (String.IsNullOrWhiteSpace(profile.ExecutablePath))
                     continue;
                 try
                 {
-                    if (String.Equals(Path.GetFullPath(profile.ExecutablePath), Path.GetFullPath(row.ExecutablePath), StringComparison.OrdinalIgnoreCase))
-                        return true;
+                    if (String.Equals(Path.GetFullPath(profile.ExecutablePath), rowFullPath, StringComparison.OrdinalIgnoreCase))
+                        return profile;
                 }
                 catch
                 {
-                    // Ignore malformed or obsolete profile paths.
+                    // Ignore malformed profile paths.
                 }
             }
-            return false;
+            return null;
+        }
+
+        private bool HasAutomaticProfile(ProcessRow row)
+        {
+            ApplicationProfile profile = FindProfileForProcess(row);
+            return profile != null && profile.AutoInject;
         }
 
         private async void ActionButton_Click(object sender, RoutedEventArgs e)
         {
-            ProcessRow selected = ProcessesGrid.SelectedItem as ProcessRow;
+            ProcessRow selected = ProcessesList.SelectedItem as ProcessRow;
             if (selected == null)
                 return;
 
@@ -468,8 +581,7 @@ namespace NoFocusLossGUI
             }
 
             ActionButton.IsEnabled = false;
-            HeaderStatus.Text = automatic ? "Auto-injecting…" : "Injecting…";
-            FooterStatus.Text = "Injecting into " + row.FileName + "…";
+            SetFooterStatus((automatic ? "Auto-injecting into " : "Injecting into ") + row.FileName + "...");
 
             try
             {
@@ -478,29 +590,26 @@ namespace NoFocusLossGUI
                 if (result == IntPtr.Zero)
                 {
                     AddActivity(row.DisplayName, row.ProcessId, automatic ? "Automatic injection" : "Injection", "Failed", "The injector returned a null module handle. The target may deny access or reject the DLL.");
-                    HeaderStatus.Text = "Injection failed";
-                    FooterStatus.Text = "Injection failed for " + row.FileName + ".";
+                    SetFooterStatus("Injection failed for " + row.FileName);
                 }
                 else
                 {
                     row.IsInjected = true;
                     AddActivity(row.DisplayName, row.ProcessId, automatic ? "Automatic injection" : "Injection", "Success", "NoFocusLoss DLL loaded.");
-                    HeaderStatus.Text = "Injected";
-                    FooterStatus.Text = "NoFocusLoss loaded into " + row.FileName + ".";
+                    SetFooterStatus("Loaded into " + row.FileName);
                 }
             }
             catch (Exception ex)
             {
                 AddActivity(row.DisplayName, row.ProcessId, automatic ? "Automatic injection" : "Injection", "Error", ex.Message);
-                HeaderStatus.Text = "Injection error";
-                FooterStatus.Text = ex.Message;
+                SetFooterStatus("Error: " + ex.Message);
                 if (!automatic)
                     await ShowInfoDialogAsync("Injection failed", "The DLL could not be injected.\n\n" + ex.Message, DialogTone.Error);
             }
             finally
             {
-                ActionButton.IsEnabled = ProcessesGrid.SelectedItem is ProcessRow;
                 UpdateSelectedProcessPanel();
+                SetFooterStatus(null);
                 SaveSettings();
             }
         }
@@ -514,8 +623,7 @@ namespace NoFocusLossGUI
                 return;
 
             ActionButton.IsEnabled = false;
-            HeaderStatus.Text = "Unloading…";
-            FooterStatus.Text = "Unloading from " + row.FileName + "…";
+            SetFooterStatus("Unloading from " + row.FileName + "...");
 
             try
             {
@@ -525,27 +633,24 @@ namespace NoFocusLossGUI
                 {
                     row.IsInjected = false;
                     AddActivity(row.DisplayName, row.ProcessId, "Unload", "Success", "NoFocusLoss DLL unloaded.");
-                    HeaderStatus.Text = "Unloaded";
-                    FooterStatus.Text = "NoFocusLoss unloaded from " + row.FileName + ".";
+                    SetFooterStatus("Unloaded from " + row.FileName);
                 }
                 else
                 {
                     AddActivity(row.DisplayName, row.ProcessId, "Unload", "Failed", "The injector could not unload the DLL.");
-                    HeaderStatus.Text = "Unload failed";
-                    FooterStatus.Text = "Could not unload NoFocusLoss from " + row.FileName + ".";
+                    SetFooterStatus("Could not unload from " + row.FileName);
                 }
             }
             catch (Exception ex)
             {
                 AddActivity(row.DisplayName, row.ProcessId, "Unload", "Error", ex.Message);
-                HeaderStatus.Text = "Unload error";
-                FooterStatus.Text = ex.Message;
+                SetFooterStatus("Error: " + ex.Message);
                 await ShowInfoDialogAsync("Unload failed", "The DLL could not be unloaded.\n\n" + ex.Message, DialogTone.Error);
             }
             finally
             {
-                ActionButton.IsEnabled = ProcessesGrid.SelectedItem is ProcessRow;
                 UpdateSelectedProcessPanel();
+                SetFooterStatus(null);
                 SaveSettings();
             }
         }
@@ -572,29 +677,94 @@ namespace NoFocusLossGUI
             }
         }
 
-        private void ProcessesGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        private void ProcessesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             UpdateSelectedProcessPanel();
         }
 
         private void UpdateSelectedProcessPanel()
         {
-            ProcessRow row = ProcessesGrid.SelectedItem as ProcessRow;
+            ProcessRow row = ProcessesList.SelectedItem as ProcessRow;
             if (row == null)
             {
-                SelectedProcessText.Text = "Select an application from the list.";
-                SelectedProcessDetails.Text = String.Empty;
-                ActionButton.Content = "Inject DLL";
-                ActionButton.Style = (Style)FindResource("PrimaryButton");
-                ActionButton.IsEnabled = false;
+                EmptyDetailsPanel.Visibility = Visibility.Visible;
+                SelectedDetailsPanel.Visibility = Visibility.Collapsed;
                 return;
             }
 
-            SelectedProcessText.Text = row.DisplayName;
-            SelectedProcessDetails.Text = row.FileName + "  |  PID " + row.ProcessId + "  |  " + row.Architecture;
+            EmptyDetailsPanel.Visibility = Visibility.Collapsed;
+            SelectedDetailsPanel.Visibility = Visibility.Visible;
+
+            DetailAppIcon.Source = row.AppIcon;
+            DetailDisplayName.Text = row.DisplayName;
+            DetailExecutable.Text = row.FileName;
+            DetailPid.Text = row.ProcessId + "  (" + row.Architecture + ")";
+            DetailPath.Text = String.IsNullOrWhiteSpace(row.ExecutablePath) ? "Unavailable" : row.ExecutablePath;
+            DetailStatusText.Text = row.StatusText;
+            DetailStatusDot.Fill = row.StatusDotBrush;
+
+            _updatingDetailToggle = true;
+            DetailAutoInjectToggle.IsEnabled = !String.IsNullOrWhiteSpace(row.ExecutablePath);
+            DetailAutoInjectToggle.IsChecked = HasAutomaticProfile(row);
+            _updatingDetailToggle = false;
+
             ActionButton.Content = row.IsInjected ? "Unload DLL" : "Inject DLL";
             ActionButton.Style = (Style)FindResource(row.IsInjected ? "DangerButton" : "PrimaryButton");
             ActionButton.IsEnabled = true;
+        }
+
+        private async void DetailAutoInjectToggle_Click(object sender, RoutedEventArgs e)
+        {
+            if (_updatingDetailToggle)
+                return;
+
+            ProcessRow row = ProcessesList.SelectedItem as ProcessRow;
+            if (row == null || String.IsNullOrWhiteSpace(row.ExecutablePath))
+                return;
+
+            bool wantsAutoInject = DetailAutoInjectToggle.IsChecked == true;
+            if (wantsAutoInject)
+            {
+                bool confirmed = await ShowConfirmDialogAsync(
+                    "Enable automatic injection",
+                    "Automatically inject NoFocusLoss whenever " + row.FileName + " is detected?\n\n"
+                    + "This skips the manual confirmation prompt. Use only for single-player games you have already tested.",
+                    "Enable",
+                    "Cancel",
+                    DialogTone.Warning);
+                if (!confirmed)
+                {
+                    _updatingDetailToggle = true;
+                    DetailAutoInjectToggle.IsChecked = false;
+                    _updatingDetailToggle = false;
+                    return;
+                }
+            }
+
+            ApplicationProfile profile = FindProfileForProcess(row);
+            if (profile == null && wantsAutoInject)
+            {
+                string fullPath;
+                try { fullPath = Path.GetFullPath(row.ExecutablePath); }
+                catch { fullPath = row.ExecutablePath; }
+
+                profile = new ApplicationProfile
+                {
+                    DisplayName = Path.GetFileNameWithoutExtension(fullPath),
+                    ExecutablePath = fullPath,
+                    AutoInject = true
+                };
+                Profiles.Add(profile);
+            }
+            else if (profile != null)
+            {
+                profile.AutoInject = wantsAutoInject;
+            }
+
+            ProfilesGrid.Items.Refresh();
+            SaveSettings();
+            ConfigureRefreshTimer();
+            SetFooterStatus(wantsAutoInject ? "Auto-inject enabled for " + row.FileName : "Auto-inject disabled for " + row.FileName);
         }
 
         private void AddActivity(string application, int processId, string action, string result, string details)
@@ -643,7 +813,8 @@ namespace NoFocusLossGUI
             });
             SaveSettings();
             ConfigureRefreshTimer();
-            FooterStatus.Text = "Application profile added: " + Path.GetFileName(path);
+            UpdateSelectedProcessPanel();
+            SetFooterStatus("Profile added: " + Path.GetFileName(path));
         }
 
         private void RemoveProfileButton_Click(object sender, RoutedEventArgs e)
@@ -655,7 +826,8 @@ namespace NoFocusLossGUI
             Profiles.Remove(selected);
             SaveSettings();
             ConfigureRefreshTimer();
-            FooterStatus.Text = "Application profile removed.";
+            UpdateSelectedProcessPanel();
+            SetFooterStatus("Profile removed");
         }
 
         private async void ProfileAutoInject_Click(object sender, RoutedEventArgs e)
@@ -691,6 +863,7 @@ namespace NoFocusLossGUI
 
             SaveSettings();
             ConfigureRefreshTimer();
+            UpdateSelectedProcessPanel();
         }
 
         private async void ExportActivityButton_Click(object sender, RoutedEventArgs e)
@@ -720,7 +893,7 @@ namespace NoFocusLossGUI
                     }));
                 }
                 File.WriteAllText(dialog.FileName, builder.ToString(), new UTF8Encoding(true));
-                FooterStatus.Text = "Activity exported to " + dialog.FileName;
+                SetFooterStatus("Activity exported");
             }
             catch (Exception ex)
             {
@@ -743,7 +916,7 @@ namespace NoFocusLossGUI
 
             ActivityEntries.Clear();
             SaveSettings();
-            FooterStatus.Text = "Activity history cleared.";
+            SetFooterStatus("Activity history cleared");
         }
 
         private void SettingsCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -767,7 +940,7 @@ namespace NoFocusLossGUI
                 StartWithWindowsCheckBox.IsChecked = false;
                 _loadingSettings = false;
                 _settings.StartWithWindows = false;
-                FooterStatus.Text = "Could not update Windows startup: " + ex.Message;
+                SetFooterStatus("Could not update Windows startup: " + ex.Message);
             }
 
             SaveSettings();
@@ -833,21 +1006,21 @@ namespace NoFocusLossGUI
             switch (tone)
             {
                 case DialogTone.Warning:
-                    ModalIconBadge.Background = new SolidColorBrush(Color.FromRgb(0x3B, 0x2E, 0x17));
+                    ModalIconBadge.Background = new SolidColorBrush(Color.FromRgb(0x3D, 0x31, 0x18));
                     ModalIconText.Foreground = new SolidColorBrush(Color.FromRgb(0xF7, 0xC8, 0x5C));
                     ModalIconText.Text = "⚠";
                     ModalPrimaryButton.Style = (Style)FindResource("PrimaryButton");
                     break;
                 case DialogTone.Danger:
                 case DialogTone.Error:
-                    ModalIconBadge.Background = new SolidColorBrush(Color.FromRgb(0x3F, 0x1D, 0x24));
-                    ModalIconText.Foreground = new SolidColorBrush(Color.FromRgb(0xF2, 0x74, 0x80));
+                    ModalIconBadge.Background = new SolidColorBrush(Color.FromRgb(0x42, 0x22, 0x26));
+                    ModalIconText.Foreground = new SolidColorBrush(Color.FromRgb(0xE8, 0x7A, 0x84));
                     ModalIconText.Text = tone == DialogTone.Error ? "✕" : "⚠";
                     ModalPrimaryButton.Style = (Style)FindResource("DangerButton");
                     break;
                 default:
-                    ModalIconBadge.Background = new SolidColorBrush(Color.FromRgb(0x18, 0x33, 0x52));
-                    ModalIconText.Foreground = new SolidColorBrush(Color.FromRgb(0x6C, 0xB4, 0xFF));
+                    ModalIconBadge.Background = new SolidColorBrush(Color.FromRgb(0x1D, 0x36, 0x4D));
+                    ModalIconText.Foreground = new SolidColorBrush(Color.FromRgb(0x4C, 0xC2, 0xFF));
                     ModalIconText.Text = "ⓘ";
                     ModalPrimaryButton.Style = (Style)FindResource("PrimaryButton");
                     break;
@@ -880,64 +1053,67 @@ namespace NoFocusLossGUI
 
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
-            if (ModalOverlay.Visibility != Visibility.Visible)
+            if (ModalOverlay.Visibility == Visibility.Visible)
+            {
+                if (e.Key == Key.Escape)
+                {
+                    e.Handled = true;
+                    CompleteModal(false);
+                }
+                else if (e.Key == Key.Enter)
+                {
+                    e.Handled = true;
+                    CompleteModal(true);
+                }
                 return;
-
-            if (e.Key == Key.Escape)
-            {
-                e.Handled = true;
-                CompleteModal(false);
             }
-            else if (e.Key == Key.Enter)
+
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                if (e.Key == Key.D0 || e.Key == Key.NumPad0)
+                {
+                    e.Handled = true;
+                    ApplyUiZoom(1.0, true);
+                }
+                else if (e.Key == Key.OemPlus || e.Key == Key.Add)
+                {
+                    e.Handled = true;
+                    ApplyUiZoom(_uiZoom + ZoomStep, true);
+                }
+                else if (e.Key == Key.OemMinus || e.Key == Key.Subtract)
+                {
+                    e.Handled = true;
+                    ApplyUiZoom(_uiZoom - ZoomStep, true);
+                }
+                else if (e.Key == Key.F && ProcessesPage.Visibility == Visibility.Visible)
+                {
+                    e.Handled = true;
+                    SearchBox.Focus();
+                }
+            }
+            else if (e.Key == Key.Escape && SearchBox.IsFocused && !String.IsNullOrEmpty(SearchBox.Text))
             {
                 e.Handled = true;
-                CompleteModal(true);
+                SearchBox.Clear();
             }
         }
 
-        private void NavOverview_Click(object sender, RoutedEventArgs e) { SetPage("Overview"); }
-        private void NavApplications_Click(object sender, RoutedEventArgs e) { SetPage("Applications"); }
+        private void NavProcesses_Click(object sender, RoutedEventArgs e) { SetPage("Processes"); }
+        private void NavProfiles_Click(object sender, RoutedEventArgs e) { SetPage("Profiles"); }
         private void NavActivity_Click(object sender, RoutedEventArgs e) { SetPage("Activity"); }
         private void NavSettings_Click(object sender, RoutedEventArgs e) { SetPage("Settings"); }
-        private void NavAbout_Click(object sender, RoutedEventArgs e) { SetPage("About"); }
 
         private void SetPage(string page)
         {
-            OverviewPage.Visibility = page == "Overview" ? Visibility.Visible : Visibility.Collapsed;
-            ApplicationsPage.Visibility = page == "Applications" ? Visibility.Visible : Visibility.Collapsed;
+            ProcessesPage.Visibility = page == "Processes" ? Visibility.Visible : Visibility.Collapsed;
+            ProfilesPage.Visibility = page == "Profiles" ? Visibility.Visible : Visibility.Collapsed;
             ActivityPage.Visibility = page == "Activity" ? Visibility.Visible : Visibility.Collapsed;
             SettingsPage.Visibility = page == "Settings" ? Visibility.Visible : Visibility.Collapsed;
-            AboutPage.Visibility = page == "About" ? Visibility.Visible : Visibility.Collapsed;
 
-            NavOverview.Tag = page == "Overview" ? "Selected" : null;
-            NavApplications.Tag = page == "Applications" ? "Selected" : null;
+            NavProcesses.Tag = page == "Processes" ? "Selected" : null;
+            NavProfiles.Tag = page == "Profiles" ? "Selected" : null;
             NavActivity.Tag = page == "Activity" ? "Selected" : null;
             NavSettings.Tag = page == "Settings" ? "Selected" : null;
-            NavAbout.Tag = page == "About" ? "Selected" : null;
-
-            switch (page)
-            {
-                case "Applications":
-                    PageTitle.Text = "Applications";
-                    PageSubtitle.Text = "Save game profiles and choose which applications may be handled automatically.";
-                    break;
-                case "Activity":
-                    PageTitle.Text = "Activity log";
-                    PageSubtitle.Text = "Review local injection, unload and diagnostic events.";
-                    break;
-                case "Settings":
-                    PageTitle.Text = "Settings";
-                    PageSubtitle.Text = "Control startup, confirmations, process refresh and local history.";
-                    break;
-                case "About":
-                    PageTitle.Text = "About";
-                    PageSubtitle.Text = "Version information and safety notes.";
-                    break;
-                default:
-                    PageTitle.Text = "Overview";
-                    PageSubtitle.Text = "Manage applications that need to keep running when unfocused.";
-                    break;
-            }
         }
     }
 
@@ -965,15 +1141,15 @@ namespace NoFocusLossGUI
                 OnPropertyChanged("IsInjected");
                 OnPropertyChanged("StatusText");
                 OnPropertyChanged("StatusDotBrush");
-                OnPropertyChanged("StatusTextBrush");
+                OnPropertyChanged("ActiveBadgeVisibility");
             }
         }
 
         public string DisplayName { get { return String.IsNullOrWhiteSpace(WindowTitle) ? FileName : WindowTitle; } }
         public string Architecture { get { return Is64Bit ? "64-bit" : "32-bit"; } }
         public string StatusText { get { return IsInjected ? "Injected" : "Not active"; } }
-        public System.Windows.Media.Brush StatusDotBrush { get { return IsInjected ? System.Windows.Media.Brushes.LimeGreen : System.Windows.Media.Brushes.Gray; } }
-        public System.Windows.Media.Brush StatusTextBrush { get { return IsInjected ? System.Windows.Media.Brushes.LightGreen : System.Windows.Media.Brushes.LightGray; } }
+        public Brush StatusDotBrush { get { return IsInjected ? new SolidColorBrush(Color.FromRgb(0x6C, 0xCB, 0x5F)) : new SolidColorBrush(Color.FromRgb(0x78, 0x78, 0x78)); } }
+        public Visibility ActiveBadgeVisibility { get { return IsInjected ? Visibility.Visible : Visibility.Collapsed; } }
 
         public event PropertyChangedEventHandler PropertyChanged;
         private void OnPropertyChanged(string propertyName)
@@ -1009,6 +1185,7 @@ namespace NoFocusLossGUI
         public bool MinimizeToTray { get; set; }
         public bool StartWithWindows { get; set; }
         public bool AutoRefresh { get; set; }
+        public double UiZoom { get; set; }
         public List<ApplicationProfile> Profiles { get; set; }
         public List<ActivityLogEntry> Activity { get; set; }
 
@@ -1019,6 +1196,7 @@ namespace NoFocusLossGUI
             MinimizeToTray = false;
             StartWithWindows = false;
             AutoRefresh = false;
+            UiZoom = 1.0;
             Profiles = new List<ApplicationProfile>();
             Activity = new List<ActivityLogEntry>();
         }
