@@ -44,13 +44,16 @@ namespace NoFocusLossGUI
         private bool _updatingDetailToggle;
         private bool _refreshInProgress;
         private bool _closing;
+        private bool _forceExit;
+        private bool _trayBalloonShown;
+        private bool _closePromptOpen;
         private double _uiZoom = 1.0;
         private string _lastStatusMessage = "Ready";
         private readonly Dictionary<int, DateTime> _autoInjectAttempts = new Dictionary<int, DateTime>();
         private List<ProcessRow> _allProcesses = new List<ProcessRow>();
         private PeFile _dll32;
         private PeFile _dll64;
-        private TaskCompletionSource<bool> _modalTcs;
+        private TaskCompletionSource<ModalChoice> _modalTcs;
 
         public ObservableCollection<ProcessRow> ProcessRows { get; private set; }
         public ObservableCollection<ApplicationProfile> Profiles { get; private set; }
@@ -68,6 +71,9 @@ namespace NoFocusLossGUI
             _refreshTimer = new DispatcherTimer();
             _refreshTimer.Interval = TimeSpan.FromSeconds(5);
             _refreshTimer.Tick += RefreshTimer_Tick;
+
+            if (System.Windows.Application.Current != null)
+                System.Windows.Application.Current.SessionEnding += delegate { _forceExit = true; };
         }
 
         private void Window_SourceInitialized(object sender, EventArgs e)
@@ -125,6 +131,7 @@ namespace NoFocusLossGUI
             ConfirmBeforeInjectCheckBox.IsChecked = _settings.ConfirmBeforeInject;
             KeepHistoryCheckBox.IsChecked = _settings.KeepActivityHistory;
             MinimizeToTrayCheckBox.IsChecked = _settings.MinimizeToTray;
+            CloseToTrayCheckBox.IsChecked = _settings.CloseToTray;
             StartWithWindowsCheckBox.IsChecked = _settings.StartWithWindows;
             AutoRefreshCheckBox.IsChecked = _settings.AutoRefresh;
             _loadingSettings = false;
@@ -153,6 +160,12 @@ namespace NoFocusLossGUI
             _settings.KeepActivityHistory = KeepHistoryCheckBox.IsChecked == true;
             _settings.ConfirmBeforeInject = ConfirmBeforeInjectCheckBox.IsChecked == true;
             _settings.MinimizeToTray = MinimizeToTrayCheckBox.IsChecked == true;
+            if (sender == CloseToTrayCheckBox)
+            {
+                _settings.CloseToTray = CloseToTrayCheckBox.IsChecked == true;
+                _settings.CloseActionPrompted = true;
+            }
+            _settings.CloseToTray = CloseToTrayCheckBox.IsChecked == true;
             _settings.StartWithWindows = StartWithWindowsCheckBox.IsChecked == true;
             _settings.AutoRefresh = AutoRefreshCheckBox.IsChecked == true;
             _settings.UiZoom = _uiZoom;
@@ -250,7 +263,7 @@ namespace NoFocusLossGUI
             var refreshItem = new System.Windows.Forms.ToolStripMenuItem("Refresh process list");
             refreshItem.Click += async delegate { RestoreFromTray(); await RefreshProcessesAsync(true); };
             var exitItem = new System.Windows.Forms.ToolStripMenuItem("Exit");
-            exitItem.Click += delegate { _closing = true; Close(); };
+            exitItem.Click += delegate { _forceExit = true; _closing = true; Close(); };
             menu.Items.Add(openItem);
             menu.Items.Add(refreshItem);
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
@@ -267,21 +280,52 @@ namespace NoFocusLossGUI
                 _trayIcon.Visible = false;
         }
 
+        private void HideToTray()
+        {
+            if (_trayIcon == null)
+                CreateTrayIcon();
+
+            Hide();
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = true;
+                if (!_trayBalloonShown)
+                {
+                    _trayBalloonShown = true;
+                    _trayIcon.ShowBalloonTip(1200, "NoFocusLoss", "Still running in the system tray.", System.Windows.Forms.ToolTipIcon.Info);
+                }
+            }
+        }
+
         private void Window_StateChanged(object sender, EventArgs e)
         {
-            if (WindowState == WindowState.Minimized && _settings.MinimizeToTray && _trayIcon != null)
-            {
-                Hide();
-                _trayIcon.Visible = true;
-                _trayIcon.ShowBalloonTip(1200, "NoFocusLoss", "Running in the system tray.", System.Windows.Forms.ToolTipIcon.Info);
-            }
+            if (WindowState == WindowState.Minimized && _settings.MinimizeToTray)
+                HideToTray();
         }
 
         private void Window_Closing(object sender, CancelEventArgs e)
         {
+            if (!_forceExit)
+            {
+                if (!_settings.CloseActionPrompted)
+                {
+                    e.Cancel = true;
+                    if (!_closePromptOpen)
+                        PromptFirstCloseActionAsync();
+                    return;
+                }
+
+                if (_settings.CloseToTray)
+                {
+                    e.Cancel = true;
+                    HideToTray();
+                    return;
+                }
+            }
+
             _closing = true;
             if (_modalTcs != null)
-                _modalTcs.TrySetResult(false);
+                _modalTcs.TrySetResult(ModalChoice.Cancel);
             SaveSettings();
             if (_refreshTimer != null)
                 _refreshTimer.Stop();
@@ -290,6 +334,47 @@ namespace NoFocusLossGUI
                 _trayIcon.Visible = false;
                 _trayIcon.Dispose();
                 _trayIcon = null;
+            }
+        }
+
+        private async void PromptFirstCloseActionAsync()
+        {
+            _closePromptOpen = true;
+            try
+            {
+                ModalChoice choice = await ShowModalChoiceAsync(
+                    "Minimize to system tray?",
+                    "Do you want clicking Close (X) to minimize NoFocusLoss to the system tray, or exit the app completely?\n\nYou can change this anytime in Settings.",
+                    "Minimize to tray",
+                    "Exit app",
+                    DialogTone.Info);
+
+                if (choice == ModalChoice.Cancel)
+                    return;
+
+                bool minimizeOnClose = (choice == ModalChoice.Primary);
+                _settings.CloseActionPrompted = true;
+                _settings.CloseToTray = minimizeOnClose;
+
+                _loadingSettings = true;
+                CloseToTrayCheckBox.IsChecked = minimizeOnClose;
+                _loadingSettings = false;
+
+                SaveSettings();
+
+                if (minimizeOnClose)
+                {
+                    HideToTray();
+                }
+                else
+                {
+                    _forceExit = true;
+                    Close();
+                }
+            }
+            finally
+            {
+                _closePromptOpen = false;
             }
         }
 
@@ -974,20 +1059,28 @@ namespace NoFocusLossGUI
             Error
         }
 
-        private Task<bool> ShowConfirmDialogAsync(string title, string message, string primaryText, string secondaryText, DialogTone tone)
+        private enum ModalChoice
         {
-            return ShowModalInternalAsync(title, message, primaryText, secondaryText, tone);
+            Primary,
+            Secondary,
+            Cancel
         }
 
-        private Task<bool> ShowInfoDialogAsync(string title, string message, DialogTone tone)
+        private async Task<bool> ShowConfirmDialogAsync(string title, string message, string primaryText, string secondaryText, DialogTone tone)
         {
-            return ShowModalInternalAsync(title, message, "OK", null, tone);
+            ModalChoice choice = await ShowModalChoiceAsync(title, message, primaryText, secondaryText, tone);
+            return choice == ModalChoice.Primary;
         }
 
-        private Task<bool> ShowModalInternalAsync(string title, string message, string primaryText, string secondaryText, DialogTone tone)
+        private async Task ShowInfoDialogAsync(string title, string message, DialogTone tone)
+        {
+            await ShowModalChoiceAsync(title, message, "OK", null, tone);
+        }
+
+        private Task<ModalChoice> ShowModalChoiceAsync(string title, string message, string primaryText, string secondaryText, DialogTone tone)
         {
             if (_modalTcs != null)
-                _modalTcs.TrySetResult(false);
+                _modalTcs.TrySetResult(ModalChoice.Cancel);
 
             ModalTitleText.Text = title;
             ModalMessageText.Text = message;
@@ -1026,16 +1119,16 @@ namespace NoFocusLossGUI
                     break;
             }
 
-            _modalTcs = new TaskCompletionSource<bool>();
+            _modalTcs = new TaskCompletionSource<ModalChoice>();
             ModalOverlay.Visibility = Visibility.Visible;
             ModalPrimaryButton.Focus();
             return _modalTcs.Task;
         }
 
-        private void CompleteModal(bool result)
+        private void CompleteModal(ModalChoice result)
         {
             ModalOverlay.Visibility = Visibility.Collapsed;
-            TaskCompletionSource<bool> tcs = _modalTcs;
+            TaskCompletionSource<ModalChoice> tcs = _modalTcs;
             _modalTcs = null;
             if (tcs != null)
                 tcs.TrySetResult(result);
@@ -1043,12 +1136,12 @@ namespace NoFocusLossGUI
 
         private void ModalPrimaryButton_Click(object sender, RoutedEventArgs e)
         {
-            CompleteModal(true);
+            CompleteModal(ModalChoice.Primary);
         }
 
         private void ModalSecondaryButton_Click(object sender, RoutedEventArgs e)
         {
-            CompleteModal(false);
+            CompleteModal(ModalChoice.Secondary);
         }
 
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -1058,12 +1151,12 @@ namespace NoFocusLossGUI
                 if (e.Key == Key.Escape)
                 {
                     e.Handled = true;
-                    CompleteModal(false);
+                    CompleteModal(ModalChoice.Cancel);
                 }
                 else if (e.Key == Key.Enter)
                 {
                     e.Handled = true;
-                    CompleteModal(true);
+                    CompleteModal(ModalChoice.Primary);
                 }
                 return;
             }
@@ -1183,6 +1276,8 @@ namespace NoFocusLossGUI
         public bool ConfirmBeforeInject { get; set; }
         public bool KeepActivityHistory { get; set; }
         public bool MinimizeToTray { get; set; }
+        public bool CloseToTray { get; set; }
+        public bool CloseActionPrompted { get; set; }
         public bool StartWithWindows { get; set; }
         public bool AutoRefresh { get; set; }
         public double UiZoom { get; set; }
@@ -1194,6 +1289,8 @@ namespace NoFocusLossGUI
             ConfirmBeforeInject = true;
             KeepActivityHistory = true;
             MinimizeToTray = false;
+            CloseToTray = false;
+            CloseActionPrompted = false;
             StartWithWindows = false;
             AutoRefresh = false;
             UiZoom = 1.0;

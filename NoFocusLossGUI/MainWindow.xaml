@@ -719,7 +719,10 @@
                                     <CheckBox x:Name="KeepHistoryCheckBox" Style="{StaticResource FluentToggleSwitch}" Content="Keep activity history locally" Checked="SettingsCheckBox_Changed" Unchecked="SettingsCheckBox_Changed" />
                                 </Border>
                                 <Border BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,0,0,1" Padding="0,12">
-                                    <CheckBox x:Name="MinimizeToTrayCheckBox" Style="{StaticResource FluentToggleSwitch}" Content="Minimize to system tray" Checked="SettingsCheckBox_Changed" Unchecked="SettingsCheckBox_Changed" />
+                                    <CheckBox x:Name="MinimizeToTrayCheckBox" Style="{StaticResource FluentToggleSwitch}" Content="Minimize to system tray when clicking Minimize (_)" Checked="SettingsCheckBox_Changed" Unchecked="SettingsCheckBox_Changed" />
+                                </Border>
+                                <Border BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,0,0,1" Padding="0,12">
+                                    <CheckBox x:Name="CloseToTrayCheckBox" Style="{StaticResource FluentToggleSwitch}" Content="Minimize to system tray when clicking Close (X)" Checked="SettingsCheckBox_Changed" Unchecked="SettingsCheckBox_Changed" />
                                 </Border>
                                 <Border BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,0,0,1" Padding="0,12">
                                     <CheckBox x:Name="StartWithWindowsCheckBox" Style="{StaticResource FluentToggleSwitch}" Content="Launch NoFocusLoss when Windows starts" Checked="SettingsCheckBox_Changed" Unchecked="SettingsCheckBox_Changed" />
