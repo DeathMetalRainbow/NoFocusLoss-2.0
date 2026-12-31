@@ -160,11 +160,6 @@ namespace NoFocusLossGUI
             _settings.KeepActivityHistory = KeepHistoryCheckBox.IsChecked == true;
             _settings.ConfirmBeforeInject = ConfirmBeforeInjectCheckBox.IsChecked == true;
             _settings.MinimizeToTray = MinimizeToTrayCheckBox.IsChecked == true;
-            if (sender == CloseToTrayCheckBox)
-            {
-                _settings.CloseToTray = CloseToTrayCheckBox.IsChecked == true;
-                _settings.CloseActionPrompted = true;
-            }
             _settings.CloseToTray = CloseToTrayCheckBox.IsChecked == true;
             _settings.StartWithWindows = StartWithWindowsCheckBox.IsChecked == true;
             _settings.AutoRefresh = AutoRefreshCheckBox.IsChecked == true;
@@ -1012,6 +1007,9 @@ namespace NoFocusLossGUI
             _settings.ConfirmBeforeInject = ConfirmBeforeInjectCheckBox.IsChecked == true;
             _settings.KeepActivityHistory = KeepHistoryCheckBox.IsChecked == true;
             _settings.MinimizeToTray = MinimizeToTrayCheckBox.IsChecked == true;
+            _settings.CloseToTray = CloseToTrayCheckBox.IsChecked == true;
+            if (sender == CloseToTrayCheckBox)
+                _settings.CloseActionPrompted = true;
             _settings.StartWithWindows = StartWithWindowsCheckBox.IsChecked == true;
             _settings.AutoRefresh = AutoRefreshCheckBox.IsChecked == true;
 
